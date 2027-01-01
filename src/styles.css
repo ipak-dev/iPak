@@ -261,3 +261,13 @@ body { font-size: 14px; }
 .macos-titlebar-drag { position: absolute; inset: 0 0 auto; height: 44px; user-select: none; }
 .macos-overlay .topbar { user-select: none; }
 .macos-overlay .breadcrumb { pointer-events: none; }
+
+.uv-project-summary { display: flex; align-items: center; gap: 20px; justify-content: space-between; margin-bottom: 16px; }
+.uv-project-summary p { margin: 0; max-width: 64ch; }
+.environment-create select { margin-top: 12px; min-width: 150px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: inherit; font: inherit; }
+.python-interpreter-control { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 12px 0; min-width: 0; }
+.python-interpreter-control label { display: grid; gap: 7px; min-width: 0; max-width: 100%; color: var(--muted); font-size: 13px; }
+.python-interpreter-control select { width: 100%; max-width: 560px; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; }
+.python-interpreter-single { color: var(--muted); font-size: 13px; margin: 0; }
+.python-pip-notice { flex-basis: 100%; display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--accent-bg); }
+.python-pip-notice p { flex: 1; margin: 0; font-size: 13px; line-height: 1.6; color: var(--text); }

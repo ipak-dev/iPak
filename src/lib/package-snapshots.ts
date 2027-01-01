@@ -1,3 +1,4 @@
+import { isEnvironmentManager } from './environment-providers'
 import { snapshotCache } from './snapshot-cache'
 import type { Dashboard, Operation, SearchReport, UpdateReport } from './types'
 export interface PythonPackage { name: string; version: string; latest_version?: string }
@@ -18,7 +19,7 @@ export function withoutPythonPackages<T extends EnvironmentInventory>(data: T, n
   return { ...data, packages: data.packages.filter(p => !removed.has(normalizedName(p.name))), outdated: data.outdated.filter(p => !removed.has(normalizedName(p.name))) }
 }
 export function reconcileInstalled(op: Operation) {
-  if (op.status !== 'succeeded' || op.request.manager === 'venv') return
+  if (op.status !== 'succeeded' || isEnvironmentManager(op.request.manager)) return
   const { manager, package: name, action } = op.request
   const identity = manager === 'pip' ? normalizedName : (value: string) => value.toLowerCase()
   if (action === 'remove') dashboardSnapshots.update('current', data => ({ ...data, packages: data.packages.filter(p => p.manager !== manager || identity(p.name) !== identity(name)) }))

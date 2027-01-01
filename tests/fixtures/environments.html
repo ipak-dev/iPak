@@ -1,0 +1,14 @@
+<!doctype html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script>
+const params = new URLSearchParams(location.search)
+const project = { id:'fixture', name:'Example project', path:'/projects/example', environment:params.get('new') ? null : '.venv', requirements:[], pythonAvailable:false, uvAvailable:params.get('missing') !== 'true', manager:params.get('new') ? null : 'uv', directPackages:['requests'], available:true }
+window.__TAURI_INTERNALS__ = { invoke:async (command,args) => {
+ if (command === 'load_workspace_storage') return Object.fromEntries(['cache:catalog','cache:inventory','cache:updates','cache:environments','cache:global-pip','activity','pins'].map(key => [key,'']))
+ if (command === 'save_workspace_value') return null
+ if (command === 'list_projects') return [project]
+ if (command === 'get_project') return project
+ if (command === 'get_environment_packages') return {packages:[{name:'requests',version:'2.32'},{name:'urllib3',version:'2.6'}],outdated:[],issue:null}
+ if (command === 'get_environment_outdated') return []
+ if (command === 'start_environment_change') { window.lastEnvironmentChange=args.change; return 1 }
+ throw Error('Unsupported fixture request')
+} }
+</script><script type="module" src="/tests/fixtures/environments.tsx"></script></body></html>

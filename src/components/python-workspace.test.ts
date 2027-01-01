@@ -17,9 +17,9 @@ it('selects a native project, creates its environment and installs only the sele
   try {
     await act(async () => render(0))
     await act(async () => host.querySelector<HTMLButtonElement>('.python-welcome button')!.click())
-    expect(host.textContent).toContain('Create .venv')
-    await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Create .venv'))!.click())
-    expect(mocks.invoke).toHaveBeenCalledWith('start_environment_change', { change: { project: 'project-1', action: 'create', package: null, requirements: null, packages: [] } }); expect(started).toHaveBeenCalledOnce()
+    expect(host.textContent).toContain('Create venv')
+    await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Create venv'))!.click())
+    expect(mocks.invoke).toHaveBeenCalledWith('start_environment_change', { change: { project: 'project-1', action: 'create', package: null, requirements: null, packages: [], manager: 'venv' } }); expect(started).toHaveBeenCalledOnce()
     project.environment = '.venv'; await act(async () => render(1))
     expect(host.textContent).toContain('2.0 → 3.0')
     await act(async () => { const select = host.querySelector<HTMLSelectElement>('[aria-label="Requirements file"]')!; select.value = 'requirements-dev.txt'; select.dispatchEvent(new Event('change', { bubbles: true })) })
@@ -78,7 +78,7 @@ it('keeps missing saved projects visible and disconnectable without attempting e
   try {
     await act(async () => root.render(createElement(PythonWorkspace, { busy: false, revision: 0, onStarted: async () => {} })))
     expect(host.querySelector('[role="alert"]')?.textContent).toContain('This project is unavailable')
-    expect(host.textContent).not.toContain('Create .venv')
+    expect(host.textContent).not.toContain('Create venv')
     await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Disconnect project Offline drive"]')!.click())
     expect(mocks.invoke).toHaveBeenCalledWith('disconnect_project', { id: saved.id })
     expect(mocks.invoke.mock.calls.some(([c]) => ['get_project', 'get_environment_packages', 'start_environment_change'].includes(c))).toBe(false)
@@ -134,4 +134,34 @@ it('reuses per-project inventories when switching back instead of scanning every
     expect(host.querySelector('[aria-label="Remove Python package one"]')).not.toBeNull()
     expect(mocks.invoke.mock.calls.filter(([command]) => command === 'get_environment_packages')).toHaveLength(2)
   } finally { await act(async () => root.unmount()) }
+})
+
+it('offers uv explicitly for a new folder and submits the selected provider', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  const project = { id: 'uv-new', name: 'New project', path: '/chosen/new', environment: null, requirements: [], pythonAvailable: false, uvAvailable: true, manager: null, available: true }
+  mocks.invoke.mockReset().mockImplementation(async command => command === 'list_projects' ? [project] : command === 'get_project' ? project : 1)
+  const host = document.createElement('div'); document.body.append(host); const root = createRoot(host)
+  try {
+    await act(async () => root.render(createElement(PythonWorkspace, { busy: false, revision: 0, onStarted: async () => {} })))
+    const select = host.querySelector<HTMLSelectElement>('[aria-label="Environment manager"]')!
+    expect(select.disabled).toBe(false)
+    await act(async () => { select.value = 'uv'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+    await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Create uv'))!.click())
+    expect(mocks.invoke).toHaveBeenCalledWith('start_environment_change', { change: { project: 'uv-new', action: 'create', package: null, requirements: null, packages: [], manager: 'uv' } })
+  } finally { await act(async () => root.unmount()); host.remove() }
+})
+
+it('shows uv synchronization and prevents removing transitive dependencies', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  const project = { id: 'uv-existing', name: 'uv project', path: '/chosen/uv', environment: '.venv', requirements: [], pythonAvailable: false, uvAvailable: true, manager: 'uv', directPackages: ['requests'], available: true }
+  mocks.invoke.mockReset().mockImplementation(async command => command === 'list_projects' ? [project] : command === 'get_project' ? project : command === 'get_environment_packages' ? { packages: [{ name: 'requests', version: '2' }, { name: 'urllib3', version: '2' }], outdated: [], issue: null } : command === 'get_environment_outdated' ? [] : 1)
+  const host = document.createElement('div'); document.body.append(host); const root = createRoot(host)
+  try {
+    await act(async () => root.render(createElement(PythonWorkspace, { busy: false, revision: 0, onStarted: async () => {} })))
+    expect(host.textContent).toContain('pyproject.toml and uv.lock')
+    expect(host.querySelector<HTMLButtonElement>('[aria-label="Remove Python package requests"]')!.disabled).toBe(false)
+    expect(host.querySelector<HTMLButtonElement>('[aria-label="Remove Python package urllib3"]')!.disabled).toBe(true)
+    await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Sync environment'))!.click())
+    expect(mocks.invoke).toHaveBeenCalledWith('start_environment_change', { change: { project: 'uv-existing', action: 'sync', package: null, requirements: null, packages: [] } })
+  } finally { await act(async () => root.unmount()); host.remove() }
 })

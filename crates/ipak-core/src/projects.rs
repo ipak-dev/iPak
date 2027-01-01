@@ -1,5 +1,7 @@
 //! Project-scoped Python environments. Paths are granted only by the native picker.
+mod providers;
 use crate::operations::{Action, Engine, Request};
+use providers::registry;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -25,6 +27,10 @@ pub struct Project {
     pub requirements: Vec<String>,
     pub python_available: bool,
     pub available: bool,
+    pub manager: Option<String>,
+    pub uv_available: bool,
+    pub manager_issue: Option<String>,
+    pub direct_packages: Vec<String>,
 }
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Package {
@@ -48,6 +54,10 @@ pub struct Change {
     pub requirements: Option<String>,
     #[serde(default)]
     pub packages: Vec<String>,
+    #[serde(default)]
+    pub manager: Option<String>,
+    #[serde(skip)]
+    pub python: Option<PathBuf>,
 }
 fn environment(root: &Path) -> Result<Option<PathBuf>, String> {
     for name in [".venv", "venv"] {
@@ -106,9 +116,10 @@ fn requirements(root: &Path) -> Vec<String> {
     found
 }
 fn confined_file(root: &Path, path: &Path) -> Result<PathBuf, String> {
-    let p = dunce::canonicalize(path).map_err(|_| "Requirements file no longer exists")?;
-    if !p.starts_with(root) || !p.is_file() {
-        return Err("Requirements file must be inside the selected project.".into());
+    let root = dunce::canonicalize(root).map_err(|_| "Project folder is unavailable.")?;
+    let p = dunce::canonicalize(path).map_err(|_| "Project file no longer exists")?;
+    if !p.starts_with(&root) || !p.is_file() {
+        return Err("Project file must be inside the selected project.".into());
     }
     Ok(p)
 }
@@ -169,6 +180,10 @@ impl Projects {
                     requirements: vec![],
                     python_available: false,
                     available: false,
+                    manager: None,
+                    uv_available: registry("uv").is_ok_and(|p| p.available()),
+                    manager_issue: None,
+                    direct_packages: vec![],
                 })
             })
             .collect()
@@ -208,6 +223,11 @@ impl Projects {
         paths.insert(id.clone(), root);
         drop(paths);
         self.describe(&id)
+    }
+    pub fn python_scope(&self, id: &str, provider: &str) -> Result<String, String> {
+        self.root(id)?;
+        registry(provider)?;
+        Ok(format!("{id}:{provider}"))
     }
     pub fn disconnect(&self, id: &str, engine: &Engine) -> Result<(), String> {
         if engine
@@ -254,7 +274,13 @@ impl Projects {
     pub fn describe(&self, id: &str) -> Result<Project, String> {
         let root = self.root(id)?;
         let env = environment(&root)?;
+        let manager = providers::detect(&root, env.is_some())?;
+        let adapter = registry(manager.as_deref().unwrap_or("venv"))?;
         Ok(Project {
+            manager_issue: adapter.issue(&root)?,
+            direct_packages: adapter.direct_packages(&root)?,
+            manager,
+            uv_available: registry("uv").is_ok_and(|p| p.available()),
             id: id.into(),
             name: root
                 .file_name()
@@ -272,7 +298,7 @@ impl Projects {
         let root = self.root(id)?;
         let dir = environment(&root)?.ok_or("Create a virtual environment first.")?;
         let python = python_in(&dir);
-        let packages = read_packages(&python, false).await?;
+        let packages = self.read_inventory(&root, &python, false).await?;
         if !check_updates {
             return Ok(Inventory {
                 packages,
@@ -280,7 +306,7 @@ impl Projects {
                 issue: None,
             });
         }
-        let (outdated, issue) = match read_packages(&python, true).await {
+        let (outdated, issue) = match self.read_inventory(&root, &python, true).await {
             Ok(p) => (p, None),
             Err(e) => (vec![], Some(e)),
         };
@@ -293,141 +319,47 @@ impl Projects {
     pub async fn outdated(&self, id: &str) -> Result<Vec<Package>, String> {
         let root = self.root(id)?;
         let dir = environment(&root)?.ok_or("Create a virtual environment first.")?;
-        read_packages(&python_in(&dir), true).await
+        self.read_inventory(&root, &python_in(&dir), true).await
     }
-    pub fn start(&self, engine: &Engine, change: Change) -> Result<u64, String> {
+    async fn read_inventory(
+        &self,
+        root: &Path,
+        python: &Path,
+        outdated: bool,
+    ) -> Result<Vec<Package>, String> {
+        registry(providers::detect(root, true)?.as_deref().unwrap_or("venv"))?
+            .inventory(python, outdated)
+            .await
+    }
+    pub fn start(&self, engine: &Engine, mut change: Change) -> Result<u64, String> {
         let root = self.root(&change.project)?;
         let dir = environment(&root)?;
-        let (python, args, label, action, venv) = match change.action.as_str() {
-            "create" => {
-                if dir.is_some() {
-                    return Err("A virtual environment already exists.".into());
-                }
-                (
-                    system_python().ok_or("Install Python 3 before creating an environment.")?,
-                    vec![
-                        "-I".into(),
-                        "-m".into(),
-                        "venv".into(),
-                        root.join(".venv").to_string_lossy().into_owned(),
-                    ],
-                    ".venv".to_string(),
-                    Action::Install,
-                    false,
-                )
+        let detected = providers::detect(&root, dir.is_some())?;
+        if let Some(requested) = change.manager.as_deref() {
+            registry(requested)?;
+            if detected.as_deref().is_some_and(|id| id != requested) {
+                return Err("Use the detected manager for this project.".into());
             }
-            "requirements" => {
-                let selected = change.requirements.ok_or("Choose a requirements file.")?;
-                if !requirements(&root).contains(&selected) {
-                    return Err("Choose a detected requirements file.".into());
-                }
-                let path = confined_file(&root, &root.join(&selected))?;
-                let python = python_in(&dir.ok_or("Create a virtual environment first.")?);
-                (
-                    python,
-                    vec![
-                        "-I".into(),
-                        "-m".into(),
-                        "pip".into(),
-                        "--isolated".into(),
-                        "--disable-pip-version-check".into(),
-                        "--no-input".into(),
-                        "install".into(),
-                        "--require-virtualenv".into(),
-                        "-r".into(),
-                        path.to_string_lossy().into_owned(),
-                    ],
-                    selected,
-                    Action::Install,
-                    true,
-                )
-            }
-            "removeMany" => {
-                let names = removal_names(change.packages)?;
-                let label = format!("{} packages", names.len());
-                let mut args: Vec<String> = [
-                    "-I",
-                    "-m",
-                    "pip",
-                    "--isolated",
-                    "--disable-pip-version-check",
-                    "--no-input",
-                    "uninstall",
-                    "--require-virtualenv",
-                    "-y",
-                    "--",
-                ]
-                .into_iter()
-                .map(String::from)
-                .collect();
-                args.extend(names);
-                (
-                    python_in(&dir.ok_or("Create a virtual environment first.")?),
-                    args,
-                    label,
-                    Action::Remove,
-                    true,
-                )
-            }
-            "install" | "remove" | "update" => {
-                let name = change.package.ok_or("Enter a Python package name.")?;
-                validate_name(&name)?;
-                let action = match change.action.as_str() {
-                    "remove" => Action::Remove,
-                    "update" => Action::Update,
-                    _ => Action::Install,
-                };
-                let mut args: Vec<String> = [
-                    "-I",
-                    "-m",
-                    "pip",
-                    "--isolated",
-                    "--disable-pip-version-check",
-                    "--no-input",
-                ]
-                .into_iter()
-                .map(String::from)
-                .collect();
-                args.push(
-                    if action == Action::Remove {
-                        "uninstall"
-                    } else {
-                        "install"
-                    }
-                    .into(),
-                );
-                args.push("--require-virtualenv".into());
-                if action == Action::Remove {
-                    args.push("-y".into());
-                }
-                if action == Action::Update {
-                    args.push("--upgrade".into());
-                }
-                args.push(name.clone());
-                (
-                    python_in(&dir.ok_or("Create a virtual environment first.")?),
-                    args,
-                    name,
-                    action,
-                    true,
-                )
-            }
-            _ => return Err("Unknown environment action.".into()),
-        };
-        if !python.is_file() {
-            return Err("The environment Python executable is missing.".into());
         }
-        engine.launch_project(
-            Request {
-                manager: "venv".into(),
-                package: label,
-                action,
-            },
-            python,
-            args,
-            root,
-            venv,
-        )
+        let adapter = registry(
+            detected
+                .as_deref()
+                .or(change.manager.as_deref())
+                .unwrap_or("venv"),
+        )?;
+        if let Some(issue) = adapter.issue(&root)? {
+            return Err(issue);
+        }
+        if dir.is_none() {
+            let scope = format!("{}:{}", change.project, adapter.id());
+            change.python = match &self.2 {
+                Some(db) => crate::python::selection(db, &scope)?
+                    .selected
+                    .map(PathBuf::from),
+                None => crate::python::selected(None, &scope),
+            };
+        }
+        adapter.start(engine, &root, dir, change)
     }
 }
 pub(crate) fn validate_name(name: &str) -> Result<(), String> {
@@ -546,6 +478,7 @@ mod integration_tests {
     #[ignore = "Creates an isolated temporary environment with the host Python; no packages downloaded"]
     async fn real_project_environment_round_trip() {
         let root = tempfile::tempdir().unwrap();
+        crate::python::refresh(false).await.unwrap();
         let projects = Projects::default();
         let selected = projects.select(root.path().to_path_buf()).unwrap();
         let engine = Engine::default();
@@ -555,6 +488,8 @@ mod integration_tests {
             package: None,
             requirements: None,
             packages: vec![],
+            manager: None,
+            python: None,
         };
         projects.start(&engine, create()).unwrap();
         assert!(projects.start(&engine, create()).is_err());
@@ -586,6 +521,8 @@ mod integration_tests {
                     package: None,
                     requirements: Some("requirements.txt".into()),
                     packages: vec![],
+                    manager: None,
+                    python: None,
                 },
             )
             .unwrap();
@@ -630,6 +567,8 @@ mod integration_tests {
                     package: None,
                     requirements: None,
                     packages: names.into_iter().map(String::from).collect(),
+                    manager: None,
+                    python: None,
                 },
             )
             .unwrap();
@@ -654,6 +593,8 @@ mod integration_tests {
                     package: None,
                     requirements: None,
                     packages: vec![],
+                    manager: None,
+                    python: None,
                 }
             )
             .is_err());
@@ -668,6 +609,8 @@ mod integration_tests {
                     package: Some("whoami".into()),
                     requirements: None,
                     packages: vec![],
+                    manager: None,
+                    python: None,
                 }
             )
             .is_err());
@@ -820,7 +763,9 @@ mod persistence_tests {
                     action: "create".into(),
                     package: None,
                     requirements: None,
-                    packages: vec![]
+                    packages: vec![],
+                    manager: None,
+                    python: None,
                 }
             )
             .is_err());

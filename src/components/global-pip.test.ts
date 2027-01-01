@@ -16,7 +16,7 @@ it('shows global scope and sends pip updates/removals independently of project I
     await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Update manager'))!.click())
     expect(start).toHaveBeenCalledWith({ manager: 'pip', package: 'pip', action: 'managerupdate' })
     await act(async () => root.render(createElement(GlobalPipWorkspace, { busy: false, revision: 0, onStart: start })))
-    expect(host.textContent).toContain('/base/python3')
+    expect(host.textContent).not.toContain('/base/python3'); expect(host.textContent).toContain('Python 3.14')
     await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Remove global Python package requests"]')!.click())
     expect(start).toHaveBeenCalledWith({ manager: 'pip', package: 'requests', action: 'remove' })
     expect(mocks.invoke).toHaveBeenCalledWith('get_global_pip', { outdated: false })

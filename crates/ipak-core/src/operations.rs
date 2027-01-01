@@ -223,14 +223,28 @@ impl Engine {
         cwd: PathBuf,
         venv: bool,
     ) -> Result<u64, String> {
-        self.launch_inner(request, executable, args, Some((cwd, venv)))
+        self.launch_project_sequence(request, executable, vec![args], cwd, venv)
+    }
+    pub(crate) fn launch_project_sequence(
+        &self,
+        request: Request,
+        executable: PathBuf,
+        mut commands: Vec<Vec<String>>,
+        cwd: PathBuf,
+        venv: bool,
+    ) -> Result<u64, String> {
+        if commands.is_empty() {
+            return Err("No environment operation selected.".into());
+        }
+        let first = commands.remove(0);
+        self.launch_inner(request, executable, first, Some((cwd, venv, commands)))
     }
     fn launch_inner(
         &self,
         request: Request,
         executable: PathBuf,
         args: Vec<String>,
-        project: Option<(PathBuf, bool)>,
+        project: Option<(PathBuf, bool, Vec<Vec<String>>)>,
     ) -> Result<u64, String> {
         let mut state = self.0.lock().unwrap();
         if state.cancel.is_some() {
@@ -310,19 +324,47 @@ impl Engine {
         executable: PathBuf,
         args: Vec<String>,
         cancel: watch::Receiver<bool>,
-        project: Option<(PathBuf, bool)>,
+        project: Option<(PathBuf, bool, Vec<Vec<String>>)>,
     ) {
         let request = self.snapshot().unwrap().request;
         if plan(&request).is_ok_and(|p| p.requires_elevation) {
             self.run_elevated(request, cancel).await;
             return;
         }
+        let (project, following) = match project {
+            Some((cwd, venv, following)) => (Some((cwd, venv)), following),
+            None => (None, vec![]),
+        };
+        let mut commands = vec![args];
+        commands.extend(following);
+        for (index, args) in commands.iter().enumerate() {
+            if *cancel.borrow() {
+                self.finish("cancelled", None, "Environment operation stopped.".into());
+                return;
+            }
+            let (status, code, message) = self
+                .run_project_step(&executable, args, cancel.clone(), project.clone())
+                .await;
+            if status != "succeeded" || index + 1 == commands.len() {
+                self.finish(status, code, message);
+                return;
+            }
+        }
+    }
+    async fn run_project_step(
+        &self,
+        executable: &PathBuf,
+        args: &[String],
+        cancel: watch::Receiver<bool>,
+        project: Option<(PathBuf, bool)>,
+    ) -> (&'static str, Option<i32>, String) {
+        let request = self.snapshot().unwrap().request;
         let mut cancel = cancel;
-        let mut cmd = crate::process::command(&executable);
+        let mut cmd = crate::process::command(executable);
         if let Some(adapter) = managers::by_id(&request.manager) {
             adapter.environment().apply(&mut cmd);
         }
-        cmd.args(&args)
+        cmd.args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -333,7 +375,11 @@ impl Engine {
         if let Some((cwd, venv)) = project {
             cmd.current_dir(cwd)
                 .env_remove("PYTHONPATH")
-                .env_remove("PYTHONHOME");
+                .env_remove("PYTHONHOME")
+                .env_remove("VIRTUAL_ENV")
+                .env_remove("UV_PROJECT_ENVIRONMENT")
+                .env_remove("UV_WORKING_DIRECTORY")
+                .env_remove("UV_PROJECT");
             if venv {
                 cmd.env("PIP_REQUIRE_VIRTUALENV", "true");
             }
@@ -343,8 +389,7 @@ impl Engine {
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                self.finish("failed", None, format!("Could not start manager: {e}"));
-                return;
+                return ("failed", None, format!("Could not start manager: {e}"));
             }
         };
         let pid = child.id();
@@ -389,10 +434,22 @@ impl Engine {
         out.abort();
         err.abort();
         match result {
-            _ if cancelled => self.finish("cancelled", None, "Stopped. Partial changes may remain; inventory is being refreshed. Interrupted system transactions may require manager repair.".into()),
-            Ok(s) if s.success() => self.finish("succeeded", s.code(), "Package manager completed successfully.".into()),
-            Ok(s) => self.finish("failed", s.code(), format!("Manager exited with {}. Check the manager connection and operation details.", s.code().map_or("a signal".into(), |v| v.to_string()))),
-            Err(e) => self.finish("failed", None, e.to_string()),
+            _ if cancelled => (
+                "cancelled",
+                None,
+                "Stopped. Partial changes may remain; inventory is being refreshed.".into(),
+            ),
+            Ok(s) if s.success() => (
+                "succeeded",
+                s.code(),
+                "Package manager completed successfully.".into(),
+            ),
+            Ok(s) => (
+                "failed",
+                s.code(),
+                "The environment operation could not be completed.".into(),
+            ),
+            Err(e) => ("failed", None, e.to_string()),
         }
     }
 }
@@ -866,5 +923,41 @@ mod manager_update_tests {
             })
             .is_err());
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod project_sequence_tests {
+    use super::*;
+    #[tokio::test]
+    async fn a_failed_project_step_prevents_later_mutations() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::default();
+        engine
+            .launch_project_sequence(
+                Request {
+                    manager: "uv".into(),
+                    package: "fixture".into(),
+                    action: Action::Install,
+                },
+                "/bin/sh".into(),
+                vec![
+                    vec!["-c".into(), "exit 7".into()],
+                    vec!["-c".into(), "touch should-not-exist".into()],
+                ],
+                root.path().into(),
+                false,
+            )
+            .unwrap();
+        timeout(Duration::from_secs(5), async {
+            while engine.snapshot().unwrap().status == "running" {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(engine.snapshot().unwrap().status, "failed");
+        assert_eq!(engine.snapshot().unwrap().exit_code, Some(7));
+        assert!(!root.path().join("should-not-exist").exists());
     }
 }

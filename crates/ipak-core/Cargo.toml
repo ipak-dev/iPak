@@ -1,12 +1,13 @@
 [package]
 name = "ipak-core"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 license = "MIT"
 rust-version = "1.85"
 [dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 semver = "1"
+toml = "1.2"
 dunce = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 unicode-width = "0.2"
