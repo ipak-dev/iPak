@@ -14,10 +14,11 @@ const loadPip = async (publish: (value: GlobalPip) => void) => {
   if (!snapshot?.packages || !snapshot.python) throw Error('Global pip could not be detected.')
   const previous = pipSnapshots.get('current').data
   const names = new Set(snapshot.packages.map(p => p.name.toLowerCase()))
-  publish({ ...snapshot, outdated: snapshot.outdated.length ? snapshot.outdated : previous?.outdated.filter(p => names.has(p.name.toLowerCase())) || [] })
+  publish({ ...snapshot, outdated: snapshot.outdated.length ? snapshot.outdated : (previous?.python === snapshot.python ? previous : null)?.outdated.filter(p => names.has(p.name.toLowerCase())) || [] })
   return invoke<GlobalPip>('get_global_pip', { outdated: true })
 }
-const refreshPip = () => pipSnapshots.ensure('current', loadPip, 120_000, true)
+export const refreshPip = () => pipSnapshots.ensure('current', loadPip, 120_000, true)
+export function resetGlobalPython() { pipSnapshots.forget('current'); void refreshPip(); void managers.refresh(); window.dispatchEvent(new Event('ipak-python-changed')) }
 export function reconcileGlobalPip(operation: Operation) {
   if (operation.request.manager !== 'pip') return
   pipSnapshots.update('current', data => operation.status === 'succeeded' && operation.request.action === 'remove' ? withoutPythonPackages(data, [operation.request.package]) : data)

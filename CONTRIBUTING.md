@@ -104,3 +104,5 @@ Follow the [Code of Conduct](CODE_OF_CONDUCT.md). Be specific, constructive and 
 with people using a second language. [Contributors](CONTRIBUTORS.md) can opt into public credit.
 
 For offline package marks and exact manager aliases, see [Package icons](docs/PACKAGE-ICONS.md).
+
+Python environment adapters are documented in [Environment adapters](docs/environment-adapters.md). Use the shared provider registry and operation engine when adding another environment manager.

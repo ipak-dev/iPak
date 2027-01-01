@@ -1,7 +1,7 @@
 import { packageIcon } from './package-icons'
 import { isTranslationKey, t } from './i18n'
 import type { InstalledPackage, Manager, NativePackage, OperationAction, PackageItem, PackageUpdate } from './types'
-export function managerName(id: string, managers: Manager[] = []) { return id === 'pip' ? t('managers.pip.globalName') : id === 'venv' ? t('managers.venv.name') : managers.find(manager => manager.id === id)?.name || id }
+export function managerName(id: string, managers: Manager[] = []) { return id === 'python-pip' ? 'pip' : id === 'pip' ? t('managers.pip.globalName') : id === 'venv' ? t('managers.venv.name') : managers.find(manager => manager.id === id)?.name || id }
 export function supportsAction(manager: Manager | undefined, action: OperationAction): boolean { return manager?.capabilities?.[action === 'managerupdate' ? 'selfUpdate' : action] ?? true }
 function same(a: string, b: string) { return a.toLowerCase() === b.toLowerCase() }
 function aptBase(id: string) { return id.split(':')[0] }

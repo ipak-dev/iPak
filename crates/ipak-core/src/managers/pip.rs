@@ -6,7 +6,7 @@ use crate::{
     projects::{read_packages, validate_name, Package},
 };
 use serde::Serialize;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalPip {
@@ -17,44 +17,11 @@ pub struct GlobalPip {
     pub outdated: Vec<Package>,
     pub issue: Option<String>,
 }
-fn is_base_candidate(path: &Path) -> bool {
-    let outside_env = |p: &Path| {
-        p.parent().is_some_and(|dir| {
-            !dir.join("pyvenv.cfg").exists()
-                && !dir
-                    .parent()
-                    .is_some_and(|parent| parent.join("pyvenv.cfg").exists())
-        })
-    };
-    path.is_absolute()
-        && path.is_file()
-        && outside_env(path)
-        && path.canonicalize().is_ok_and(|p| outside_env(&p))
-}
 pub(crate) fn global_python() -> Option<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default();
-    dirs.extend(
-        [
-            "/opt/homebrew/bin",
-            "/usr/local/bin",
-            "/opt/local/bin",
-            "/usr/bin",
-        ]
-        .into_iter()
-        .map(PathBuf::from),
-    );
-    let names: &[&str] = if cfg!(windows) {
-        &["python.exe", "python3.exe"]
-    } else {
-        &["python3", "python"]
-    };
-    dirs.into_iter()
-        .flat_map(|d| names.iter().map(move |n| d.join(n)))
-        .find(|p| is_base_candidate(p))
+    crate::python::global()
 }
 pub async fn inspect(outdated: bool) -> Result<GlobalPip, String> {
+    crate::python::refresh(false).await?;
     let python =
         global_python().ok_or("Install Python 3 with pip to connect the global manager.")?;
     let packages = read_packages(&python, false).await?;
@@ -229,15 +196,5 @@ mod tests {
         }
         assert!(arguments(Action::Install, "--target").is_err());
         assert!(arguments(Action::ManagerUpdate, "requests").is_err());
-    }
-    #[test]
-    fn virtual_interpreters_are_not_global_candidates() {
-        let t = tempfile::tempdir().unwrap();
-        std::fs::create_dir(t.path().join("bin")).unwrap();
-        let p = t.path().join("bin/python3");
-        std::fs::write(&p, "").unwrap();
-        assert!(is_base_candidate(&p));
-        std::fs::write(t.path().join("pyvenv.cfg"), "").unwrap();
-        assert!(!is_base_candidate(&p));
     }
 }

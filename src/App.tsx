@@ -1,3 +1,4 @@
+import { isEnvironmentManager } from './lib/environment-providers'
 import { useWindowsStore } from './hooks/use-windows-store'
 import { WindowsStorePrompt, WindowsStoreSettings } from './components/windows-store-consent'
 import { listen } from '@tauri-apps/api/event'
@@ -67,6 +68,7 @@ export default function App() {
   const operations = useOperations(completed)
   const connected = dashboard.managers.filter(m => m.available)
   const windowsStore = useWindowsStore(dashboard.platform, () => { dashboardSnapshots.invalidate('current'); updateSnapshots.invalidate('current'); void workspace.refresh(); void updates.refresh(); setRevision(n => n + 1) })
+  useEffect(() => { const refreshPython = () => { dashboardSnapshots.invalidate('current'); void workspace.refresh() }; window.addEventListener('ipak-python-changed', refreshPython); return () => window.removeEventListener('ipak-python-changed', refreshPython) }, [workspace.refresh])
   const packageBusy = operations.active || starting !== null || windowsStore.pending
   const appUpdate = useAppUpdate(packageBusy)
   const busy = packageBusy || appUpdate.active
@@ -90,7 +92,7 @@ export default function App() {
   useEffect(() => { saveActivities(activities) }, [activities])
   function completed(op: Operation) {
     setCompletion(op); reconcileInstalled(op); reconcileGlobalPip(op)
-    if (op.request.manager !== 'venv') { void workspace.refresh(); void updates.refresh() }
+    if (!isEnvironmentManager(op.request.manager)) { void workspace.refresh(); void updates.refresh() }
     addActivity({ kind: 'operation', detail: managerName(op.request.manager, dashboard.managers), operation: { action: op.request.action, status: op.status, name: op.request.package } })
   }
   function navigate(next: Page) { setPage(next); setQuery(''); setScope('all') }

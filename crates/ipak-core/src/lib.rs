@@ -12,6 +12,7 @@ pub mod managers;
 pub mod operations;
 mod process;
 pub mod projects;
+pub mod python;
 pub mod store;
 pub mod windows_store;
 pub mod workspace_store;

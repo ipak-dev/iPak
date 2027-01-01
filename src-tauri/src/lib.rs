@@ -3,10 +3,14 @@ mod native_menu;
 #[tauri::command]
 fn open_manager_install(app: tauri::AppHandle, manager: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
-    let url = ipak_core::managers::by_id(&manager)
-        .ok_or("Unknown package manager")?
-        .metadata()
-        .install_url;
+    let url = if manager == "uv" {
+        "https://docs.astral.sh/uv/getting-started/installation/"
+    } else {
+        ipak_core::managers::by_id(&manager)
+            .ok_or("Unknown package manager")?
+            .metadata()
+            .install_url
+    };
     app.opener()
         .open_url(url, None::<&str>)
         .map_err(|_| "Could not open manager installation page".into())
@@ -285,6 +289,7 @@ async fn start_environment_change(
     engine: tauri::State<'_, ipak_core::operations::Engine>,
     change: ipak_core::projects::Change,
 ) -> Result<u64, String> {
+    ipak_core::python::refresh(false).await?;
     projects.start(&engine, change)
 }
 #[tauri::command]
@@ -294,6 +299,60 @@ fn disconnect_project(
     id: String,
 ) -> Result<(), String> {
     projects.disconnect(&id, &engine)
+}
+#[tauri::command]
+async fn get_python_interpreters(
+    app: tauri::AppHandle,
+    projects: tauri::State<'_, ipak_core::projects::Projects>,
+    project: Option<String>,
+    provider: Option<String>,
+    force: Option<bool>,
+) -> Result<ipak_core::python::Selection, String> {
+    ipak_core::python::refresh(force.unwrap_or(false)).await?;
+    let scope = match project {
+        Some(id) => projects.python_scope(&id, provider.as_deref().unwrap_or("venv"))?,
+        None => "global".into(),
+    };
+    ipak_core::python::selection(&db_path(&app)?, &scope)
+}
+#[tauri::command]
+async fn select_python_interpreter(
+    app: tauri::AppHandle,
+    projects: tauri::State<'_, ipak_core::projects::Projects>,
+    engine: tauri::State<'_, ipak_core::operations::Engine>,
+    project: Option<String>,
+    provider: Option<String>,
+    path: String,
+) -> Result<ipak_core::python::Selection, String> {
+    if engine
+        .snapshot()
+        .is_some_and(|op| ["running", "cancelling"].contains(&op.status.as_str()))
+    {
+        return Err("Finish the current operation before changing Python.".into());
+    }
+    ipak_core::python::refresh(false).await?;
+    let scope = match project {
+        Some(id) => projects.python_scope(&id, provider.as_deref().unwrap_or("venv"))?,
+        None => "global".into(),
+    };
+    ipak_core::python::choose(&db_path(&app)?, &scope, &path)?;
+    ipak_core::python::selection(&db_path(&app)?, &scope)
+}
+#[tauri::command]
+async fn install_python_pip(
+    app: tauri::AppHandle,
+    projects: tauri::State<'_, ipak_core::projects::Projects>,
+    engine: tauri::State<'_, ipak_core::operations::Engine>,
+    project: Option<String>,
+    provider: Option<String>,
+    path: String,
+) -> Result<u64, String> {
+    ipak_core::python::refresh(false).await?;
+    let scope = match project {
+        Some(id) => projects.python_scope(&id, provider.as_deref().unwrap_or("venv"))?,
+        None => "global".into(),
+    };
+    ipak_core::python::pip::start(&engine, &db_path(&app)?, &scope, &path)
 }
 #[tauri::command]
 async fn get_global_pip(
@@ -324,6 +383,7 @@ fn close_session(app: &tauri::AppHandle) {
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
+            ipak_core::python::initialize(db_path(app.handle())?)?;
             app.manage(ipak_core::projects::Projects::open(&db_path(
                 app.handle(),
             )?)?);
@@ -353,6 +413,9 @@ pub fn run() {
             set_ui_language,
             disconnect_project,
             get_global_pip,
+            get_python_interpreters,
+            select_python_interpreter,
+            install_python_pip,
             select_project,
             list_projects,
             get_project,
